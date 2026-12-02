@@ -9,11 +9,13 @@ import { agentConnectConfig, type AgentConnectEnv } from "./agent-connect.ts";
 import { handleAuthorize } from "./consent.ts";
 import { handleMcp } from "./mcp.ts";
 import { registrationRedirectsAllowed } from "./redirects.ts";
+import { attestStagingApi } from "./staging-health.ts";
 
 export interface Env extends AgentConnectEnv {
   OAUTH_KV: KVNamespace;
   FACTURX_BASE_URL: string;
   PUBLIC_BASE_URL?: string;
+  STAGING_API_ATTESTATION?: string;
   OAUTH_PROVIDER: OAuthHelpers;
 }
 
@@ -86,6 +88,9 @@ function providerFor(request: Request, env: Env): OAuthProvider<Env> {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if (env.STAGING_API_ATTESTATION === "enabled" && request.method === "GET" && new URL(request.url).pathname === "/health") {
+      return attestStagingApi(env);
+    }
     return providerFor(request, env).fetch(request, env, ctx);
   },
 };
