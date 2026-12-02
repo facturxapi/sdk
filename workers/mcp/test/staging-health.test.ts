@@ -12,7 +12,7 @@ const revision = "e95e2be4d01f3ab2a7861de35de518bb0a9760b1";
 test("staging attestation relays the exact release from the staging API without credentials", async () => {
   const respond: typeof fetch = async (target, options) => {
     assert.equal(String(target), "https://api-staging.facturxapi.com/meta");
-    assert.equal(options?.redirect, "error");
+    assert.equal(options?.redirect, "manual");
     assert.equal(options?.headers, undefined);
     return new Response(null, { headers: { [releaseHeader]: revision } });
   };
@@ -48,4 +48,17 @@ test("staging attestation refuses a missing or invalid upstream release", async 
     assert.equal(response.status, 503);
     assert.equal(response.headers.has(releaseHeader), false);
   }
+});
+
+test("staging attestation refuses a redirect even if it carries a valid release", async () => {
+  const respond: typeof fetch = async () => new Response(null, {
+    status: 302,
+    headers: {
+      Location: "https://api.facturxapi.com/meta",
+      [releaseHeader]: revision,
+    },
+  });
+  const response = await attestStagingApi(staging, respond);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.has(releaseHeader), false);
 });
