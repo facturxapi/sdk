@@ -14,7 +14,7 @@ export async function attestStagingApi(
 
   try {
     const response = await fetchImpl(new URL("/meta", STAGING_API_ORIGIN), {
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });
     const release = response.headers.get(RELEASE_HEADER);
