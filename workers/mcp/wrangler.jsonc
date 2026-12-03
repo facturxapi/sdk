@@ -1,6 +1,6 @@
 {
-  // DO NOT DEPLOY from a branch or a pull request. The Worker is deployed only at a FacturX
-  // release, after review, with two PROD GO.
+  // Production is deployed only at a FacturX release, after review and two PROD GO.
+  // Deploy the reviewed staging configuration explicitly with --env staging.
   // Never put a secret here. Secrets are set with `wrangler secret put`:
   //   AGENT_CONNECT_SIGNING_SECRET, AGENT_CONNECT_EXCHANGE_SECRET (account connect, both ≥ 32 chars,
   //   same values as the API's AGENT_CONNECT_SIGNING_SECRET and current AGENT_CONNECT_EXCHANGE_SECRETS).
@@ -19,5 +19,25 @@
   "vars": {
     "FACTURX_BASE_URL": "https://api.facturxapi.com",
     "WEB_ORIGIN": "https://facturxapi.com"
+  },
+  "env": {
+    "staging": {
+      "name": "facturx-mcp-staging",
+      "workers_dev": false,
+      "routes": [{ "pattern": "mcp-staging.facturxapi.com", "custom_domain": true }],
+      "kv_namespaces": [
+        {
+          "binding": "OAUTH_KV",
+          // Namespace reserved for staging OAuth.
+          "id": "d9f6eed43672497d9c249fd41621899f"
+        }
+      ],
+      "vars": {
+        "PUBLIC_BASE_URL": "https://mcp-staging.facturxapi.com",
+        "FACTURX_BASE_URL": "https://api-staging.facturxapi.com",
+        "WEB_ORIGIN": "https://staging.facturxapi.com",
+        "STAGING_API_ATTESTATION": "enabled"
+      }
+    }
   }
 }
