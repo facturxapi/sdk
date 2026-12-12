@@ -279,3 +279,67 @@ test("IMPL-3: the granted scopes are also limited to those the API recorded for 
   assert.equal(response.status, 302);
   assert.deepEqual(calls.complete[0].scope, ["mcp:read"]);
 });
+
+test("account only hides manual entry and rejects a posted key before any probe", async () => {
+  const calls: Calls = { begin: 0, finish: 0, complete: [] };
+  const oauth = fakeOauth(calls, async () => { throw new Error("unexpected return"); });
+  const network = countingFetch(200, {});
+  const config = { ...CONFIG, mode: "only" as const };
+  const html = await (await handleAuthorize(new Request("https://worker.example/authorize"), oauth, BASE, network.impl, config)).text();
+  assert.match(html, /Se connecter avec mon compte FacturX/);
+  assert.doesNotMatch(html, /api_key|votre clé|api-key/i);
+  for (const decision of ["approve", "facturx"]) {
+    const response = await handleAuthorize(postForm({ decision, api_key: AGENT_KEY, scope: "mcp:read" }), oauth, BASE, network.impl, config);
+    assert.equal(response.status, 400);
+    assert.ok(!(await response.text()).includes(AGENT_KEY));
+  }
+  assert.equal(network.seen.length, 0);
+  assert.equal(calls.begin, 0);
+  assert.equal(calls.complete.length, 0);
+});
+
+test("secondary entry stays collapsed and denial needs no key", () => {
+  const html = consentPage({ clientName: "Local", redirectHost: "localhost:1234", redirectIsLoopback: true, scope: ["mcp:read"] }, "h", true, "primary");
+  assert.match(html, /value="facturx"[\s\S]*value="deny" formnovalidate[\s\S]*<details>[\s\S]*name="api_key"/);
+});
+
+test("web refusal finishes the browser transaction and returns to the original client without exchange", async () => {
+  const calls: Calls = { begin: 0, finish: 0, complete: [] };
+  const oauth = fakeOauth(calls, async () => ({ request: AUTH, headers: new Headers({ "Set-Cookie": "clear" }) }));
+  const network = countingFetch(200, {});
+  const req = new Request(RETURN.replace("code=one-time-code", "error=access_denied"));
+  const response = await handleAuthorize(req, oauth, BASE, network.impl, { ...CONFIG, mode: "only" }, (auth, error) => {
+    assert.equal(auth, AUTH);
+    return auth.redirectUri + "?error=" + error;
+  });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), AUTH.redirectUri + "?error=access_denied");
+  assert.equal(response.headers.get("Set-Cookie"), "clear");
+  assert.equal(calls.finish, 1);
+  assert.equal(network.seen.length, 0);
+  assert.equal(calls.complete.length, 0);
+});
+
+test("the grant only links to the dedicated credential by id, and conflicts ask for a fresh consent", async () => {
+  const calls: Calls = { begin: 0, finish: 0, complete: [] };
+  const oauth = fakeOauth(calls, async () => ({
+    request: AUTH, data: { scope: ["mcp:read"] }, headers: new Headers(),
+  }));
+  const config = { ...CONFIG, mode: "only" as const };
+  const granted = countingFetch(200, { api_key: AGENT_KEY, api_key_id: "key-id", scopes: ["mcp:read"] });
+  let metadata: unknown;
+  oauth.completeAuthorization = async (options) => {
+    metadata = options.metadata;
+    return { redirectTo: AUTH.redirectUri };
+  };
+  assert.equal((await handleAuthorize(new Request(RETURN), oauth, BASE, granted.impl, config)).status, 302);
+  assert.deepEqual(metadata, { api_key_id: "key-id" });
+  const conflict = countingFetch(409, {});
+  const retry = await handleAuthorize(new Request(RETURN), oauth, BASE, conflict.impl, config);
+  assert.equal(retry.status, 409);
+  assert.match(await retry.text(), /à remplacer/);
+  oauth.completeAuthorization = async () => { throw new Error("failed"); };
+  const failed = await handleAuthorize(new Request(RETURN), oauth, BASE, granted.impl, config);
+  assert.equal(failed.status, 502);
+  assert.doesNotMatch(await failed.text(), /Aucune clé/);
+});

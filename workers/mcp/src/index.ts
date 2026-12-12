@@ -1,5 +1,6 @@
 import {
   AuthorizationError,
+  authorizationErrorRedirect,
   CimdFetchError,
   OAuthProvider,
   type OAuthHelpers,
@@ -27,7 +28,15 @@ function publicOrigin(request: Request, configured: string | undefined): string 
 
 function providerFor(request: Request, env: Env): OAuthProvider<Env> {
   const origin = publicOrigin(request, env.PUBLIC_BASE_URL);
+  const account = agentConnectConfig(env);
+  const idleSeconds = 90 * 86400;
   return new OAuthProvider<Env>({
+    // The provider renews both the refresh grant and dynamic client registration on refresh.
+    ...(account?.mode && {
+      refreshTokenTTL: idleSeconds,
+      refreshTokenIdleTTL: idleSeconds,
+      clientRegistrationTTL: idleSeconds,
+    }),
     apiRoute: "/mcp",
     apiHandler: {
       async fetch(incoming, handlerEnv, ctx) {
@@ -43,12 +52,16 @@ function providerFor(request: Request, env: Env): OAuthProvider<Env> {
     defaultHandler: {
       async fetch(incoming, handlerEnv) {
         try {
+          if (handlerEnv.ACCOUNT_CONNECT_ONLY === "true" && !account) {
+            return new Response("Connexion indisponible. Réessayez plus tard.", { status: 503 });
+          }
           return await handleAuthorize(
             incoming,
             handlerEnv.OAUTH_PROVIDER,
             handlerEnv.FACTURX_BASE_URL,
             undefined,
-            agentConnectConfig(handlerEnv),
+            account,
+            authorizationErrorRedirect,
           );
         } catch (error) {
           if (error instanceof AuthorizationError && error.redirectTo) {
