@@ -23,12 +23,15 @@ const MAX_FIELD = 200;
 const MAX_CODE = 200;
 
 export interface AgentConnectConfig {
+  mode?: "primary" | "only";
   webOrigin: string;
   signingSecret: string;
   exchangeSecret: string;
 }
 
 export interface AgentConnectEnv {
+  ACCOUNT_CONNECT_ONLY?: string;
+  ACCOUNT_CONNECT_PRIMARY?: string;
   WEB_ORIGIN?: string;
   AGENT_CONNECT_SIGNING_SECRET?: string;
   AGENT_CONNECT_EXCHANGE_SECRET?: string;
@@ -53,7 +56,8 @@ export function agentConnectConfig(env: AgentConnectEnv): AgentConnectConfig | n
   const signingSecret = env.AGENT_CONNECT_SIGNING_SECRET ?? "";
   const exchangeSecret = env.AGENT_CONNECT_EXCHANGE_SECRET ?? "";
   if (!webOrigin || signingSecret.length < 32 || exchangeSecret.length < 32) return null;
-  return { webOrigin, signingSecret, exchangeSecret };
+  const mode = env.ACCOUNT_CONNECT_ONLY === "true" ? "only" : env.ACCOUNT_CONNECT_PRIMARY === "true" ? "primary" : undefined;
+  return { webOrigin, signingSecret, exchangeSecret, ...(mode && { mode }) };
 }
 
 function base64url(bytes: Uint8Array): string {
@@ -135,7 +139,7 @@ export function returnParams(url: URL): { state: string; code: string } | null {
   return { state, code };
 }
 
-export type ExchangeResult = { ok: true; apiKey: string; scopes: string[] } | { ok: false; status: number };
+export type ExchangeResult = { ok: true; apiKey: string; apiKeyId?: string; scopes: string[] } | { ok: false; status: number };
 
 /** Server-to-server exchange of the single-use code for the agent key. */
 export async function exchangeCode(
@@ -160,10 +164,12 @@ export async function exchangeCode(
   }
   if (response.status !== 200) return { ok: false, status: response.status };
   try {
-    const body = (await response.json()) as { api_key?: unknown; scopes?: unknown };
+    const body = (await response.json()) as { api_key?: unknown; api_key_id?: unknown; scopes?: unknown };
     if (typeof body.api_key !== "string" || !body.api_key) return { ok: false, status: 502 };
     const scopes = Array.isArray(body.scopes) ? body.scopes.filter((s): s is string => typeof s === "string") : [];
-    return { ok: true, apiKey: body.api_key, scopes };
+    const apiKeyId = typeof body.api_key_id === "string" ? body.api_key_id : undefined;
+    if (config.mode && (!apiKeyId || apiKeyId === body.api_key)) return { ok: false, status: 502 };
+    return { ok: true, apiKey: body.api_key, apiKeyId, scopes };
   } catch {
     return { ok: false, status: 502 };
   }

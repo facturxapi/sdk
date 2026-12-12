@@ -5,6 +5,8 @@
   //   AGENT_CONNECT_SIGNING_SECRET, AGENT_CONNECT_EXCHANGE_SECRET (account connect, both ≥ 32 chars,
   //   same values as the API's AGENT_CONNECT_SIGNING_SECRET and current AGENT_CONNECT_EXCHANGE_SECRETS).
   // Without both secrets and WEB_ORIGIN, the « Se connecter avec mon compte FacturX » button is not shown.
+  // ACCOUNT_CONNECT_PRIMARY="true" puts manual entry under a disclosure.
+  // ACCOUNT_CONNECT_ONLY="true" takes precedence and rejects manual entry. Both default to off.
   // The KV id below is a local placeholder, not a real namespace.
   "name": "facturx-mcp",
   "main": "src/index.ts",

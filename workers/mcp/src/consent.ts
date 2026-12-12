@@ -72,7 +72,7 @@ function scopeCaption(scope: string): string {
   return scope;
 }
 
-export function consentPage(details: ConsentFacts, handle: string, accountButton = false): string {
+export function consentPage(details: ConsentFacts, handle: string, accountButton = false, mode?: AgentConnectConfig["mode"]): string {
   const name = escapeHtml(details.clientName);
   const origin = details.clientDomain
     ? `Publié par <strong>${escapeHtml(details.clientDomain)}</strong>.`
@@ -82,7 +82,7 @@ export function consentPage(details: ConsentFacts, handle: string, accountButton
       const safe = escapeHtml(scope);
       const required = scope === "mcp:read" ? " checked disabled" : " checked";
       const hidden = scope === "mcp:read" ? `<input type="hidden" name="scope" value="${safe}">` : "";
-      return `${hidden}<label><input type="checkbox" name="scope" value="${safe}"${required}> ${escapeHtml(scopeCaption(scope))}</label>`;
+      return `${hidden}<label><input type="checkbox" name="scope" value="${safe}"${required}> ${escapeHtml(mode && scope === "mcp:write" ? "Produire et contrôler un fichier Factur-X. Ces appels peuvent consommer le quota du compte." : scopeCaption(scope))}</label>`;
     })
     .join("");
   const account = accountButton
@@ -92,6 +92,33 @@ export function consentPage(details: ConsentFacts, handle: string, accountButton
   const loopback = details.redirectIsLoopback
     ? "<p><strong>Cet accès part vers une application sur cet ordinateur.</strong> Continuez seulement si vous venez de lancer la connexion.</p>"
     : "";
+  if (mode && accountButton) {
+    const manual = mode === "primary" ? `<details><summary>Utiliser une clé API à la place</summary>
+      <label>Clé API FacturX <input type="password" name="api_key" autocomplete="off" required></label>
+      <button name="decision" value="approve">Autoriser avec cette clé</button></details>` : "";
+    return `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connecter FacturX à ${name}</title>
+<style>
+*{box-sizing:border-box}body{background:#f7f9fc;color:#18253d;font:1rem/1.5 system-ui,sans-serif;margin:0}
+main{max-width:34rem;margin:5vh auto;padding:1.75rem;background:white;border:1px solid #dfe5ec;border-radius:1rem;overflow-wrap:anywhere}
+h1{font-size:1.5rem;line-height:1.25;margin:0}p{margin:.85rem 0}label{display:flex;gap:.6rem;align-items:baseline;margin:.65rem 0}
+fieldset{border:0;border-top:1px solid #dfe5ec;padding:1rem 0;margin:0}legend{font-weight:600;padding-right:1rem}
+button,input[type=password]{font:inherit;width:100%;padding:.75rem;border-radius:.5rem;border:1px solid #cbd5e1}
+button,summary{cursor:pointer}button{background:white;color:inherit;font-weight:600;margin:.25rem 0}
+button[value=facturx]{background:#184ec6;color:white;border-color:#184ec6}details{margin-top:1rem}
+@media(max-width:36rem){main{margin:0;border:0;border-radius:0;padding:1.25rem}}
+</style></head><body><main>
+<h1>Connecter FacturX à <bdi>${name}</bdi></h1>
+<p>${origin} L’accès sera envoyé à <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
+${loopback}
+<form method="post"><input type="hidden" name="handle" value="${escapeHtml(handle)}">
+<fieldset><legend>Accès demandés</legend>${scopes}</fieldset>
+<p>Vous confirmerez votre accord sur FacturX. Aucune clé à copier.</p>
+<button name="decision" value="facturx" formnovalidate>Se connecter avec mon compte FacturX</button>
+<button name="decision" value="deny" formnovalidate>Refuser</button>
+${manual}</form></main></body></html>`;
+  }
   return `<!doctype html>
 <html lang="fr">
 <head>
@@ -170,10 +197,14 @@ export async function handleAuthorize(
   baseUrl: string,
   fetchImpl?: typeof fetch,
   agentConnect?: AgentConnectConfig | null,
+  errorRedirect?: (request: AuthRequestLike, error: "access_denied") => string,
 ): Promise<Response> {
   const url = new URL(request.url);
+  if (agentConnect?.mode === "only" && url.searchParams.has("api_key")) {
+    return page("<p>Utilisez votre compte FacturX.</p>", 400);
+  }
   if (url.pathname === RETURN_PATH) {
-    return handleReturn(request, url, oauth, baseUrl, agentConnect ?? null, fetchImpl);
+    return handleReturn(request, url, oauth, baseUrl, agentConnect ?? null, fetchImpl, errorRedirect);
   }
   if (url.pathname !== "/authorize") {
     return new Response("FacturX MCP. The connector is /mcp. The API key is never put in a URL.", {
@@ -188,15 +219,21 @@ export async function handleAuthorize(
     if (loopbackWithoutS256(auth)) return page(PKCE_REQUIRED, 400);
     const details = await oauth.describeConsent(auth);
     const consent = await oauth.beginConsent(auth);
-    return page(consentPage(details, consent.handle, Boolean(agentConnect)), 200, consent.headers);
+    if (agentConnect?.mode) console.info("agent_connection.page");
+    return page(consentPage(details, consent.handle, Boolean(agentConnect), agentConnect?.mode), 200, consent.headers);
   }
   if (request.method !== "POST") return page("<p>Méthode refusée.</p>", 405);
   const form = await request.formData();
+  if (agentConnect?.mode === "only" && (form.has("api_key") || form.get("decision") === "approve")) {
+    return page("<p>Utilisez votre compte FacturX.</p>", 400);
+  }
   const handle = String(form.get("handle") ?? "");
   if (form.get("decision") === "facturx") {
+    if (agentConnect?.mode) console.info("agent_connection.account");
     return startAccountConnect(request, form, handle, oauth, agentConnect ?? null);
   }
   if (form.get("decision") !== "approve") {
+    if (agentConnect?.mode) console.info("agent_connection.denied");
     const denied = await oauth.denyConsent(request, handle);
     const headers = denied.headers;
     headers.set("Location", denied.redirectTo);
@@ -281,6 +318,7 @@ async function startAccountConnect(
   const redirectHost = new URL(approved.request.redirectUri).host;
   if (!consentFieldsAcceptable(approved.request.clientId, redirectHost)) {
     // Checked before anything is bound to the browser: the API would refuse these identifiers.
+    if (config.mode) return page("<p>Cette application ne peut pas utiliser la connexion par compte.</p>", 400);
     return page("<p>Cette application ne peut pas utiliser la connexion par compte. Collez une clé API.</p>", 400);
   }
   const details = await oauth.describeConsent(approved.request);
@@ -310,23 +348,41 @@ async function handleReturn(
   baseUrl: string,
   config: AgentConnectConfig | null,
   fetchImpl?: typeof fetch,
+  errorRedirect?: (request: AuthRequestLike, error: "access_denied") => string,
 ): Promise<Response> {
   if (!config || request.method !== "GET") return page(RESTART, 400);
   const params = returnParams(url);
-  if (!params) return page(RESTART, 400);
+  const denied = config.mode && url.searchParams.get("error") === "access_denied"
+    && url.searchParams.get("state") && !url.searchParams.has("code");
+  if (url.searchParams.has("error") ? !denied : !params) return page(RESTART, 400);
   let finished: Awaited<ReturnType<OauthLike["finishUpstream"]>>;
   try {
     // Refuses a browser without this flow's cookie BEFORE anything else: the code is then never exchanged,
     // and the API, which creates the key at the exchange only, creates none.
     finished = await oauth.finishUpstream(request);
   } catch {
+    if (config.mode) console.info("agent_connection.return_rejected");
     return page(RESTART, 400);
   }
   if (!redirectAllowed(finished.request.redirectUri) || loopbackWithoutS256(finished.request)) {
     return page(RESTART, 400, finished.headers);
   }
+  if (denied && errorRedirect) {
+    // approveConsent already consumed the original handle. Only finishUpstream can restore the client request.
+    finished.headers.set("Location", errorRedirect(finished.request, "access_denied"));
+    console.info("agent_connection.denied");
+    return new Response(null, { status: 302, headers: finished.headers });
+  }
+  if (!params) return page(RESTART, 400, finished.headers);
   const exchanged = await exchangeCode(baseUrl, config, params, fetchImpl);
-  if (!exchanged.ok) return page(RESTART, 400, finished.headers);
+  const retry = "<p>La connexion n’a pas abouti. Relancez-la depuis votre agent dans le même navigateur.</p>";
+  if (config.mode) console.info("agent_connection.exchange", exchanged.ok ? 200 : exchanged.status);
+  if (!exchanged.ok) {
+    if (config.mode && exchanged.status === 409) {
+      return page("<p>La liste de vos connexions a changé. Relancez la connexion depuis votre agent et vérifiez celle à remplacer.</p>", 409, finished.headers);
+    }
+    return page(retry, 400, finished.headers);
+  }
   const apiKey = exchanged.apiKey;
   const stored = (finished.data ?? {}) as { scope?: unknown };
   // Scopes: what the user granted here, the client asked for, AND the API recorded for this key (IMPL-3).
@@ -336,15 +392,21 @@ async function handleReturn(
       finished.request.scope.includes(name) &&
       exchanged.scopes.includes(name),
   );
-  if (!scope.includes("mcp:read")) return page(RESTART, 400, finished.headers);
+  if (!scope.includes("mcp:read")) return page(retry, 400, finished.headers);
   // userId is stored in the clear by the OAuth library. It must not be the key or its hash.
-  const completed = await oauth.completeAuthorization({
-    request: finished.request,
-    userId: crypto.randomUUID(),
-    metadata: {},
-    scope,
-    props: { apiKey },
-  });
+  let completed: { redirectTo: string };
+  try {
+    completed = await oauth.completeAuthorization({
+      request: finished.request,
+      userId: crypto.randomUUID(),
+      metadata: config.mode ? { api_key_id: exchanged.apiKeyId } : {},
+      scope,
+      props: { apiKey },
+    });
+  } catch {
+    // The single-use code is spent. Reconnecting replaces the same dedicated credential.
+    return page(retry, 502, finished.headers);
+  }
   if (completed.redirectTo.includes(apiKey) || completed.redirectTo.includes(encodeURIComponent(apiKey))) {
     throw new Error("refusing a redirect that echoes the key");
   }
